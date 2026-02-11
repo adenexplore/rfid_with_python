@@ -1,7 +1,7 @@
 import winsound
 from PySide6.QtWidgets import (
     QWidget, QLabel, QLineEdit, QPushButton,
-    QListWidget, QHBoxLayout, QVBoxLayout, QGroupBox, QComboBox, QCheckBox
+    QListWidget, QHBoxLayout, QVBoxLayout, QGroupBox, QComboBox
 )
 
 from rfid.reader_client import RFIDReader
@@ -18,13 +18,12 @@ class MainWindow(QWidget):
         self.setWindowTitle("RFID Inventory System")
         self.setGeometry(300, 150, 650, 500)
 
+        # ===== CONTROL =====
         self.ant_select = QComboBox()
         self.ant_select.addItems(["ANT 1", "ANT 2", "ANT 3", "ANT 4"])
         self.power_input = QLineEdit("30")
-        self.buzzer_checkbox = QCheckBox("Enable Buzzer Sound")
-        self.buzzer_checkbox.setChecked(True)
 
-        # ===== Connection =====
+        # ===== CONNECTION =====
         self.ip_input = QLineEdit("192.168.0.250")
         self.port_input = QLineEdit("27011")
         self.btn_connect = QPushButton("Connect")
@@ -42,15 +41,19 @@ class MainWindow(QWidget):
         conn_group = QGroupBox("Connection")
         conn_group.setLayout(conn_layout)
 
-        # ===== Inventory =====
-        self.btn_start = QPushButton("Start Inventory")
-        self.btn_stop = QPushButton("Stop")
+        # ===== INVENTORY =====
+        self.btn_start = QPushButton("Start Scan")
+        self.btn_stop = QPushButton("Stop Scan")
+        self.btn_clear = QPushButton("Refresh")
+
         self.btn_start.setEnabled(False)
         self.btn_stop.setEnabled(False)
 
-        self.btn_start.clicked.connect(self.start_inventory)
-        self.btn_stop.clicked.connect(self.stop_inventory)
+        self.btn_start.clicked.connect(self.start_scan)
+        self.btn_stop.clicked.connect(self.stop_scan)
+        self.btn_clear.clicked.connect(self.clear_epc)
 
+        self.count_label = QLabel("Total Tag: 0")
         self.epc_list = QListWidget()
 
         inv_btn_layout = QHBoxLayout()
@@ -60,9 +63,11 @@ class MainWindow(QWidget):
         inv_btn_layout.addWidget(self.power_input)
         inv_btn_layout.addWidget(self.btn_start)
         inv_btn_layout.addWidget(self.btn_stop)
+        inv_btn_layout.addWidget(self.btn_clear)
 
         inv_layout = QVBoxLayout()
         inv_layout.addLayout(inv_btn_layout)
+        inv_layout.addWidget(self.count_label)
         inv_layout.addWidget(self.epc_list)
 
         inv_group = QGroupBox("Inventory EPC")
@@ -74,53 +79,43 @@ class MainWindow(QWidget):
         main_layout.addWidget(inv_group)
         self.setLayout(main_layout)
 
-    # ================= LOGIC =================
+    # ===== LOGIC =====
 
     def handle_connect(self):
         if not self.reader.connected:
-            success, msg = self.reader.connect(
+            ok, msg = self.reader.connect(
                 self.ip_input.text(),
                 self.port_input.text()
             )
+            if not ok:
+                self.status.setText(msg)
+                return
 
-            if success:
-                # WAJIB SET REGION DULU
-                if not self.reader.set_region(0x01):  # China / ganti ETSI kalau perlu
-                    self.status.setText("Failed set region")
-                    return
+            self.reader.set_region()
+            self.reader.enable_antenna_check(True)
 
-                self.status.setText("Status: Connected")
-                self.btn_start.setEnabled(True)
-                self.btn_connect.setText("Disconnect")
+            self.status.setText("Connected - Ready")
+            self.btn_start.setEnabled(True)
+            self.btn_connect.setText("Disconnect")
+
         else:
-            if self.inv_thread:
-                self.inv_thread.stop()
-                self.inv_thread = None
+            self.stop_scan()
             self.reader.disconnect()
-            self.status.setText("Status: Disconnected")
+            self.status.setText("Disconnected")
             self.btn_start.setEnabled(False)
             self.btn_connect.setText("Connect")
 
-
-    def start_inventory(self):
-        # Stop any existing inventory loop
-        self.reader.stop_inventory_loop()
+    def start_scan(self):
+        self.epc_list.clear()
+        self.count_label.setText("Total Tag: 0")
 
         ant = self.ant_select.currentIndex() + 1
         power = int(self.power_input.text())
 
-        # 1️⃣ set antenna
-        if not self.reader.set_antenna(ant):
-            self.status.setText("Set antenna failed")
-            return
+        self.reader.set_antenna(ant)
+        self.reader.set_power(power)
 
-        # 2️⃣ set power
-        if not self.reader.set_power(power):
-            self.status.setText("Set power failed")
-            return
-
-        # 3️⃣ start inventory
-        self.reader.start_inventory()
+        self.reader.start_fast_inventory()
 
         self.inv_thread = InventoryThread(self.reader)
         self.inv_thread.epc_signal.connect(self.add_epc)
@@ -128,25 +123,29 @@ class MainWindow(QWidget):
 
         self.btn_start.setEnabled(False)
         self.btn_stop.setEnabled(True)
+        self.status.setText("Scanning...")
 
-    def stop_inventory(self):
+    def stop_scan(self):
         if self.inv_thread:
             self.inv_thread.stop()
+            self.inv_thread.wait()
             self.inv_thread = None
 
-        self.reader.stop_inventory()
+        self.reader.stop_fast_inventory()
+
         self.btn_start.setEnabled(True)
         self.btn_stop.setEnabled(False)
-        self.status.setText("Inventory stopped")
+        self.status.setText("Scan stopped")
+
+    def clear_epc(self):
+        self.epc_list.clear()
+        self.count_label.setText("Total Tag: 0")
 
     def add_epc(self, epc):
-        # Check for duplicates
         for i in range(self.epc_list.count()):
             if self.epc_list.item(i).text() == epc:
-                return  # Already exists
+                return
 
         self.epc_list.addItem(epc)
-
-        # Play buzzer if enabled
-        if self.buzzer_checkbox.isChecked():
-            winsound.Beep(800, 200)  # Frequency 800Hz, duration 200ms
+        self.count_label.setText(f"Total Tag: {self.epc_list.count()}")
+        winsound.Beep(800, 100)

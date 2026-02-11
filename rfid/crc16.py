@@ -1,18 +1,10 @@
-PRESET_VALUE = 0xFFFF
-POLYNOMIAL = 0x8408
-
 def crc16(data: bytes):
-    PRESET = 0xFFFF
-    POLY = 0x8408
-    crc = PRESET
-
+    crc = 0xFFFF
     for b in data:
         crc ^= b
         for _ in range(8):
-            if crc & 0x0001:
-                crc = (crc >> 1) ^ POLY
+            if crc & 1:
+                crc = (crc >> 1) ^ 0x8408
             else:
                 crc >>= 1
-
     return crc & 0xFFFF
-
